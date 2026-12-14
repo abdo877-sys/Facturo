@@ -1,0 +1,535 @@
+// Schéma de données Facturo.
+//
+// Isolation multi-entreprise (multi-tenant) :
+// - chaque donnée métier porte un `companyId` ;
+// - chaque table métier a une contrainte unique (companyId, id) ;
+// - les relations obligatoires entre données métier passent par une clé étrangère
+//   COMPOSITE (companyId, xxxId) : la base refuse physiquement qu'une facture d'une
+//   entreprise pointe vers le client, le produit ou la facture d'une autre entreprise ;
+// - côté application, toutes les requêtes sont filtrées par l'entreprise de la session
+//   (voir src/lib/server/services).
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  OWNER
+  ADMIN
+  ACCOUNTANT
+  SALES
+  STOCK_KEEPER
+  CUSTOM
+}
+
+enum ClientType {
+  COMPANY
+  INDIVIDUAL
+}
+
+enum ProductType {
+  PRODUCT
+  SERVICE
+}
+
+enum QuoteStatus {
+  DRAFT
+  SENT
+  ACCEPTED
+  REJECTED
+  EXPIRED
+  CONVERTED
+}
+
+enum InvoiceStatus {
+  DRAFT
+  ISSUED
+  PARTIALLY_PAID
+  PAID
+  CANCELLED
+}
+
+enum PaymentMethod {
+  CASH
+  BANK_TRANSFER
+  MOBILE_MONEY
+  CHEQUE
+  CARD
+  OTHER
+}
+
+enum StockMovementType {
+  IN
+  OUT
+  ADJUSTMENT
+  SALE
+  RETURN
+}
+
+enum SubscriptionStatus {
+  TRIALING
+  ACTIVE
+  PAST_DUE
+  CANCELLED
+  SUSPENDED
+}
+
+// ---------------------------------------------------------------------------
+// Utilisateurs et authentification
+// ---------------------------------------------------------------------------
+
+model User {
+  id                 String    @id @default(cuid())
+  email              String    @unique
+  name               String
+  passwordHash       String
+  isPlatformAdmin    Boolean   @default(false)
+  mustChangePassword Boolean   @default(false)
+  lastLoginAt        DateTime?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  memberships   Membership[]
+  sessions      Session[]
+  resetTokens   PasswordResetToken[]
+  quotes        Quote[]               @relation("QuoteCreatedBy")
+  invoices      Invoice[]             @relation("InvoiceCreatedBy")
+  payments      Payment[]             @relation("PaymentCreatedBy")
+  expenses      Expense[]             @relation("ExpenseCreatedBy")
+  stockMoves    StockMovement[]       @relation("StockMovementUser")
+  subPayments   SubscriptionPayment[] @relation("SubscriptionPaymentRecordedBy")
+  auditLogs     AuditLog[]
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  tokenHash String   @unique
+  userId    String
+  companyId String? // entreprise active pour cette session
+  expiresAt DateTime
+  userAgent String?
+  ip        String?
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model PasswordResetToken {
+  id        String    @id @default(cuid())
+  tokenHash String    @unique
+  userId    String
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model LoginAttempt {
+  id        String   @id @default(cuid())
+  email     String
+  ip        String?
+  success   Boolean
+  createdAt DateTime @default(now())
+
+  @@index([email, createdAt])
+}
+
+// ---------------------------------------------------------------------------
+// Entreprises, membres, abonnements
+// ---------------------------------------------------------------------------
+
+model Company {
+  id                String   @id @default(cuid())
+  name              String
+  legalName         String?
+  email             String?
+  phone             String?
+  address           String?
+  city              String?
+  country           String   @default("Djibouti")
+  taxId             String? // NIF
+  tradeRegister     String? // RCS
+  currency          String   @default("DJF")
+  defaultTaxRate    Decimal  @default(10) @db.Decimal(5, 2)
+  paymentTermsDays  Int      @default(30)
+  quoteValidityDays Int      @default(30)
+  invoicePrefix     String   @default("FAC")
+  quotePrefix       String   @default("DEV")
+  primaryColor      String   @default("#1c47f5")
+  invoiceFooter     String?
+  defaultTerms      String?
+  bankDetails       String?
+  logo              Bytes?
+  logoMime          String?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  memberships          Membership[]
+  subscription         Subscription?
+  subscriptionPayments SubscriptionPayment[]
+  clients              Client[]
+  products             Product[]
+  stockMovements       StockMovement[]
+  quotes               Quote[]
+  quoteLines           QuoteLine[]
+  invoices             Invoice[]
+  invoiceLines         InvoiceLine[]
+  payments             Payment[]
+  expenses             Expense[]
+  notifications        Notification[]
+  sequences            DocumentSequence[]
+  auditLogs            AuditLog[]
+}
+
+model Membership {
+  id          String   @id @default(cuid())
+  userId      String
+  companyId   String
+  role        Role
+  permissions String[] @default([]) // utilisé pour le rôle CUSTOM
+  active      Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, companyId])
+  @@unique([companyId, id])
+  @@index([companyId])
+}
+
+model Plan {
+  id                  String   @id @default(cuid())
+  code                String   @unique
+  name                String
+  description         String?
+  priceMonthly        Decimal  @db.Decimal(14, 2)
+  maxUsers            Int?
+  maxInvoicesPerMonth Int?
+  maxProducts         Int?
+  stockModule         Boolean  @default(true)
+  emailReminders      Boolean  @default(true)
+  sortOrder           Int      @default(0)
+  active              Boolean  @default(true)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  subscriptions Subscription[]
+}
+
+model Subscription {
+  id               String             @id @default(cuid())
+  companyId        String             @unique
+  planId           String
+  status           SubscriptionStatus
+  currentPeriodEnd DateTime           @db.Date
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @updatedAt
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  plan    Plan    @relation(fields: [planId], references: [id])
+}
+
+// Paiement d'abonnement encaissé hors ligne (virement, mobile money…) et saisi par l'administrateur.
+model SubscriptionPayment {
+  id           String        @id @default(cuid())
+  companyId    String
+  amount       Decimal       @db.Decimal(14, 2)
+  months       Int
+  method       PaymentMethod
+  reference    String?
+  paidAt       DateTime      @db.Date
+  recordedById String?
+  createdAt    DateTime      @default(now())
+
+  company    Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  recordedBy User?   @relation("SubscriptionPaymentRecordedBy", fields: [recordedById], references: [id], onDelete: SetNull)
+
+  @@index([companyId, paidAt])
+}
+
+// ---------------------------------------------------------------------------
+// Données métier (toutes rattachées à une entreprise)
+// ---------------------------------------------------------------------------
+
+model Client {
+  id          String     @id @default(cuid())
+  companyId   String
+  type        ClientType @default(COMPANY)
+  name        String
+  contactName String?
+  email       String?
+  phone       String?
+  address     String?
+  city        String?
+  taxId       String?
+  notes       String?
+  archived    Boolean    @default(false)
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+
+  company  Company   @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  quotes   Quote[]
+  invoices Invoice[]
+
+  @@unique([companyId, id])
+  @@index([companyId, name])
+}
+
+model Product {
+  id                String      @id @default(cuid())
+  companyId         String
+  type              ProductType @default(PRODUCT)
+  name              String
+  sku               String?
+  description       String?
+  unit              String?
+  unitPrice         Decimal     @db.Decimal(14, 2)
+  purchasePrice     Decimal     @default(0) @db.Decimal(14, 2)
+  taxRate           Decimal     @default(0) @db.Decimal(5, 2)
+  trackStock        Boolean     @default(false)
+  stockQty          Decimal     @default(0) @db.Decimal(14, 3)
+  lowStockThreshold Decimal     @default(0) @db.Decimal(14, 3)
+  archived          Boolean     @default(false)
+  createdAt         DateTime    @default(now())
+  updatedAt         DateTime    @updatedAt
+
+  company        Company         @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  stockMovements StockMovement[]
+  quoteLines     QuoteLine[]
+  invoiceLines   InvoiceLine[]
+
+  @@unique([companyId, id])
+  @@unique([companyId, sku])
+  @@index([companyId, name])
+}
+
+model StockMovement {
+  id           String            @id @default(cuid())
+  companyId    String
+  productId    String
+  type         StockMovementType
+  quantity     Decimal           @db.Decimal(14, 3) // variation signée (+ entrée, − sortie)
+  balanceAfter Decimal           @db.Decimal(14, 3)
+  reason       String?
+  invoiceId    String? // facture à l'origine du mouvement (vente / annulation)
+  userId       String?
+  createdAt    DateTime          @default(now())
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  product Product @relation(fields: [companyId, productId], references: [companyId, id], onDelete: Cascade)
+  invoice Invoice? @relation(fields: [invoiceId], references: [id], onDelete: SetNull)
+  user    User?    @relation("StockMovementUser", fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([companyId, productId, createdAt])
+}
+
+model Quote {
+  id            String      @id @default(cuid())
+  companyId     String
+  clientId      String
+  number        String
+  status        QuoteStatus @default(DRAFT)
+  issueDate     DateTime    @db.Date
+  validUntil    DateTime?   @db.Date
+  subtotal      Decimal     @db.Decimal(14, 2)
+  discountTotal Decimal     @default(0) @db.Decimal(14, 2)
+  taxTotal      Decimal     @db.Decimal(14, 2)
+  total         Decimal     @db.Decimal(14, 2)
+  notes         String?
+  terms         String?
+  invoiceId     String?     @unique // facture créée à partir de ce devis
+  createdById   String?
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+
+  company   Company     @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  client    Client      @relation(fields: [companyId, clientId], references: [companyId, id])
+  invoice   Invoice?    @relation(fields: [invoiceId], references: [id], onDelete: SetNull)
+  createdBy User?       @relation("QuoteCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  lines     QuoteLine[]
+
+  @@unique([companyId, id])
+  @@unique([companyId, number])
+  @@index([companyId, status])
+  @@index([companyId, issueDate])
+}
+
+model QuoteLine {
+  id              String   @id @default(cuid())
+  companyId       String
+  quoteId         String
+  productId       String?
+  position        Int
+  description     String
+  quantity        Decimal  @db.Decimal(14, 3)
+  unitPrice       Decimal  @db.Decimal(14, 2)
+  discountPercent Decimal  @default(0) @db.Decimal(5, 2)
+  taxRate         Decimal  @default(0) @db.Decimal(5, 2)
+  subtotal        Decimal  @db.Decimal(14, 2)
+  taxAmount       Decimal  @db.Decimal(14, 2)
+  total           Decimal  @db.Decimal(14, 2)
+
+  company Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  quote   Quote    @relation(fields: [companyId, quoteId], references: [companyId, id], onDelete: Cascade)
+  product Product? @relation(fields: [productId], references: [id], onDelete: SetNull)
+
+  @@index([companyId, quoteId])
+}
+
+model Invoice {
+  id            String        @id @default(cuid())
+  companyId     String
+  clientId      String
+  number        String? // attribué à l'émission : la numérotation reste continue, sans trou
+  status        InvoiceStatus @default(DRAFT)
+  issueDate     DateTime      @db.Date
+  dueDate       DateTime?     @db.Date
+  subtotal      Decimal       @db.Decimal(14, 2)
+  discountTotal Decimal       @default(0) @db.Decimal(14, 2)
+  taxTotal      Decimal       @db.Decimal(14, 2)
+  total         Decimal       @db.Decimal(14, 2)
+  amountPaid    Decimal       @default(0) @db.Decimal(14, 2)
+  notes         String?
+  terms         String?
+  issuedAt      DateTime?
+  cancelledAt   DateTime?
+  createdById   String?
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  company        Company         @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  client         Client          @relation(fields: [companyId, clientId], references: [companyId, id])
+  createdBy      User?           @relation("InvoiceCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  lines          InvoiceLine[]
+  payments       Payment[]
+  quote          Quote?
+  stockMovements StockMovement[]
+
+  @@unique([companyId, id])
+  @@unique([companyId, number])
+  @@index([companyId, status])
+  @@index([companyId, issueDate])
+  @@index([companyId, dueDate])
+}
+
+model InvoiceLine {
+  id              String   @id @default(cuid())
+  companyId       String
+  invoiceId       String
+  productId       String?
+  position        Int
+  description     String
+  quantity        Decimal  @db.Decimal(14, 3)
+  unitPrice       Decimal  @db.Decimal(14, 2)
+  discountPercent Decimal  @default(0) @db.Decimal(5, 2)
+  taxRate         Decimal  @default(0) @db.Decimal(5, 2)
+  subtotal        Decimal  @db.Decimal(14, 2)
+  taxAmount       Decimal  @db.Decimal(14, 2)
+  total           Decimal  @db.Decimal(14, 2)
+
+  company Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  invoice Invoice  @relation(fields: [companyId, invoiceId], references: [companyId, id], onDelete: Cascade)
+  product Product? @relation(fields: [productId], references: [id], onDelete: SetNull)
+
+  @@index([companyId, invoiceId])
+}
+
+model Payment {
+  id          String        @id @default(cuid())
+  companyId   String
+  invoiceId   String
+  amount      Decimal       @db.Decimal(14, 2)
+  date        DateTime      @db.Date
+  method      PaymentMethod
+  reference   String?
+  notes       String?
+  createdById String?
+  createdAt   DateTime      @default(now())
+
+  company   Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  invoice   Invoice @relation(fields: [companyId, invoiceId], references: [companyId, id], onDelete: Cascade)
+  createdBy User?   @relation("PaymentCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@index([companyId, date])
+  @@index([companyId, invoiceId])
+}
+
+model Expense {
+  id            String        @id @default(cuid())
+  companyId     String
+  category      String
+  description   String
+  supplier      String?
+  amount        Decimal       @db.Decimal(14, 2)
+  date          DateTime      @db.Date
+  paymentMethod PaymentMethod @default(CASH)
+  reference     String?
+  createdById   String?
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  company   Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  createdBy User?   @relation("ExpenseCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@unique([companyId, id])
+  @@index([companyId, date])
+}
+
+model Notification {
+  id        String    @id @default(cuid())
+  companyId String
+  key       String // clé de dédoublonnage (voir src/lib/domain/reminders.ts)
+  type      String
+  severity  String
+  title     String
+  message   String
+  link      String?
+  readAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@unique([companyId, key])
+  @@index([companyId, readAt, createdAt])
+}
+
+// Compteur de numérotation par entreprise, type de document et année.
+model DocumentSequence {
+  companyId String
+  kind      String
+  year      Int
+  lastValue Int    @default(0)
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@id([companyId, kind, year])
+}
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  companyId String?
+  userId    String?
+  action    String
+  entity    String?
+  entityId  String?
+  details   String?
+  createdAt DateTime @default(now())
+
+  company Company? @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  user    User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([companyId, createdAt])
+}

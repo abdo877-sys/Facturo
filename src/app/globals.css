@@ -1,0 +1,96 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+  }
+  body {
+    @apply bg-salt-50 text-port-900 antialiased;
+    font-feature-settings: "ss01";
+  }
+  :focus-visible {
+    @apply outline-none ring-2 ring-brand-500 ring-offset-2 ring-offset-white;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}
+
+@layer components {
+  /* Montants : chiffres à chasse fixe pour que les colonnes s'alignent. */
+  .num {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .btn {
+    @apply inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg px-3.5 py-2 text-sm font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-60;
+  }
+  .btn-primary {
+    @apply btn bg-brand-600 text-white hover:bg-brand-700;
+  }
+  .btn-secondary {
+    @apply btn border border-salt-300 bg-white text-port-900 hover:bg-salt-100;
+  }
+  .btn-ghost {
+    @apply btn text-port-700 hover:bg-salt-100;
+  }
+  .btn-danger {
+    @apply btn border border-coral-100 bg-coral-50 text-coral-700 hover:bg-coral-100;
+  }
+  .btn-sm {
+    @apply px-2.5 py-1.5 text-xs;
+  }
+
+  .label {
+    @apply mb-1.5 block text-sm font-semibold text-port-800;
+  }
+  .hint {
+    @apply mt-1 text-xs text-port-600;
+  }
+  .input {
+    @apply block w-full rounded-lg border border-salt-300 bg-white px-3 py-2 text-sm text-port-900 placeholder:text-port-600/60 focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/20 disabled:bg-salt-100;
+  }
+  .input-error {
+    @apply border-coral-500 focus:border-coral-500 focus:ring-coral-500/20;
+  }
+  .field-error {
+    @apply mt-1 text-xs font-medium text-coral-600;
+  }
+
+  .panel {
+    @apply rounded-xl border border-salt-200 bg-white shadow-panel;
+  }
+
+  .table {
+    @apply w-full text-left text-sm;
+  }
+  .table thead th {
+    @apply border-b border-salt-200 bg-salt-50 px-4 py-2.5 text-xs font-semibold text-port-600;
+  }
+  .table tbody td {
+    @apply border-b border-salt-100 px-4 py-3 align-middle;
+  }
+  .table tbody tr:last-child td {
+    @apply border-b-0;
+  }
+  .table tbody tr.row-link:hover td {
+    @apply bg-salt-50;
+  }
+
+  /* Bord perforé du « papier » de la facture : l'élément signature de l'interface. */
+  .paper {
+    @apply relative bg-white shadow-paper;
+    --perf: 7px;
+    -webkit-mask: radial-gradient(circle var(--perf) at 50% 0, transparent 97%, #000) 50% 0 / calc(var(--perf) * 3) 51% repeat-x,
+      linear-gradient(#000, #000) 0 100% / 100% 50% no-repeat;
+    mask: radial-gradient(circle var(--perf) at 50% 0, transparent 97%, #000) 50% 0 / calc(var(--perf) * 3) 51% repeat-x,
+      linear-gradient(#000, #000) 0 100% / 100% 50% no-repeat;
+  }
+}

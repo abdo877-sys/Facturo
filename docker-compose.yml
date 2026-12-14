@@ -1,0 +1,43 @@
+# Démarrage complet en local ou sur un serveur : PostgreSQL + Facturo.
+#   cp .env.example .env   (puis renseignez POSTGRES_PASSWORD, CRON_SECRET, APP_URL…)
+#   docker compose up -d --build
+services:
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: facturo
+      POSTGRES_USER: facturo
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-facturo}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U facturo -d facturo"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  app:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "3000:3000"
+    environment:
+      DATABASE_URL: postgresql://facturo:${POSTGRES_PASSWORD:-facturo}@db:5432/facturo?schema=public
+      APP_URL: ${APP_URL:-http://localhost:3000}
+      CRON_SECRET: ${CRON_SECRET:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-Facturo <no-reply@example.com>}
+      SEED_ON_START: ${SEED_ON_START:-true}
+      SEED_DEMO: ${SEED_DEMO:-true}
+      SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL:-admin@facturo.dj}
+      SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:-}
+
+volumes:
+  pgdata:
